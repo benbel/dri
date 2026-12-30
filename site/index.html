@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title></title>
+<style>
+@font-face{font-family:etb;src:url(font.woff) format("woff")}
+body{margin:8px;font:20px etb,Georgia,serif;color:#000;background:#fff;text-align:center}
+img{display:block;width:100%;max-width:1280px;margin:0 auto;height:calc(100vh - 80px);height:calc(100dvh - 80px);object-fit:contain;object-position:top;cursor:pointer}
+#n{font-size:40px;line-height:56px;margin-bottom:4px;white-space:nowrap;overflow:hidden}
+</style>
+<form id="f"><input id="p" type="password" autocomplete="current-password" autofocus></form>
+<div id="q" hidden><div id="n"></div><img id="i" alt=""></div>
+<script>
+const SALT = "45/TKbZIjHjFUTGFGnEzKw==", ITERATIONS = 600000;
+const BLOCK = 4;  // photos in a row from one group of look-alike vehicles
+let key, items, ahead = null, shown = null, busy = false;
+let groups, byLabel, block = [], lastLabel = null;
+const MASK = "\u2588".repeat(8);  // shown until the answer is revealed
+let answer = "", revealed = false;
+
+async function getFile(name) {
+  const r = await fetch(name, {cache: "no-cache"});
+  if (!r.ok) throw new Error(name + ": " + r.status);
+  const b = new Uint8Array(await r.arrayBuffer());
+  return crypto.subtle.decrypt({name: "AES-GCM", iv: b.slice(0, 12)}, key, b.slice(12));
+}
+
+const rand = n => Math.floor(Math.random() * n);
+
+function shuffle(a) {
+  for (let k = a.length - 1; k > 0; k--) {
+    const j = rand(k + 1);
+    [a[k], a[j]] = [a[j], a[k]];
+  }
+  return a;
+}
+
+// Every vehicle (label) comes up about equally often, whatever its number of
+// photos, and look-alikes come in runs: BLOCK photos from one group, mixing
+// its vehicles. A vehicle's photos are all shown before any repeats.
+function setup() {
+  byLabel = new Map();
+  const g = new Map();
+  items.forEach(([, , label, group], k) => {
+    if (!byLabel.has(label)) {
+      byLabel.set(label, {photos: [], queue: []});
+      if (!g.has(group)) g.set(group, []);
+      g.get(group).push(label);
+    }
+    byLabel.get(label).photos.push(k);
+  });
+  // A group's weight makes each of its labels as likely as any other label:
+  // a group of n labels shown BLOCK at a time is picked n / BLOCK as often.
+  groups = [...g.values()].map(labels =>
+    ({labels, size: labels.length > 1 ? BLOCK : 1, weight: labels.length / (labels.length > 1 ? BLOCK : 1)}));
+}
+
+function pickGroup() {
+  // Not the same lone vehicle twice in a row.
+  const pool = groups.filter(g => g.labels.length > 1 || g.labels[0] !== lastLabel);
+  const from = pool.length ? pool : groups;
+  let r = Math.random() * from.reduce((t, g) => t + g.weight, 0);
+  for (const g of from) if ((r -= g.weight) < 0) return g;
+  return from[from.length - 1];
+}
+
+function pick() {
+  if (!block.length) {
+    const g = pickGroup();
+    block = Array(g.size).fill(g.labels);
+  }
+  const labels = block.pop();
+  let label;
+  do label = labels[rand(labels.length)];
+  while (labels.length > 1 && label === lastLabel);
+  lastLabel = label;
+  const v = byLabel.get(label);
+  if (!v.queue.length) v.queue = shuffle(v.photos.slice());
+  return v.queue.pop();
+}
+
+function fetchItem(k) {
+  const [name, mime, label] = items[k];
+  return getFile(name).then(d => ({url: URL.createObjectURL(new Blob([d], {type: mime})), label}));
+}
+
+async function next() {
+  if (busy) return;
+  busy = true;
+  try {
+    for (let tries = 0; tries < 5; tries++) {
+      const pending = ahead || fetchItem(pick());
+      ahead = null;
+      let it;
+      try { it = await pending; } catch (e) { continue; }
+      i.src = it.url;
+      answer = it.label;
+      revealed = false;
+      say(MASK);
+      if (shown) URL.revokeObjectURL(shown);
+      shown = it.url;
+      ahead = fetchItem(pick());
+      ahead.catch(() => {});
+      break;
+    }
+  } finally { busy = false; }
+}
+
+f.onsubmit = async e => {
+  e.preventDefault();
+  p.disabled = true;
+  try {
+    const salt = Uint8Array.from(atob(SALT), c => c.charCodeAt(0));
+    const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(p.value), "PBKDF2", false, ["deriveKey"]);
+    key = await crypto.subtle.deriveKey({name: "PBKDF2", salt, iterations: ITERATIONS, hash: "SHA-256"},
+      base, {name: "AES-GCM", length: 256}, false, ["decrypt"]);
+    items = JSON.parse(new TextDecoder().decode(await getFile("index.bin")));
+  } catch (err) {
+    p.disabled = false; p.value = ""; p.focus();
+    return;
+  }
+  setup();
+  f.remove();
+  q.hidden = false;
+  next();
+};
+// First click (or Space) shows the name, the next one moves on.
+// Shrink a long name so it fits on its one line.
+function say(text) {
+  n.textContent = text;
+  n.style.fontSize = "";
+  const fit = n.clientWidth / n.scrollWidth;
+  if (fit < 1) n.style.fontSize = Math.floor(parseFloat(getComputedStyle(n).fontSize) * fit) + "px";
+}
+
+function step() {
+  if (revealed) return next();
+  say(answer);
+  revealed = true;
+}
+i.onclick = step;
+document.onkeydown = e => {
+  if (e.key === " " && !q.hidden && !e.repeat) { e.preventDefault(); step(); }
+};
+</script>
+</html>
